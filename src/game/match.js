@@ -65,6 +65,8 @@ export class Match {
     this.scene.add(this.ctx.root);
     this.env = new Environment(this.scene, this.ctx, { night: this.night, sunset: this.sunset, weather: this.weather, quality: game.quality, renderer: game.renderer });
     this.ball = new Ball(this.scene);
+    // مكان الكورة في الفريم اللي فات: الجون بيتحسب بس لما تعدّي الخط من قدام
+    this.prevBall = this.ball.pos.clone();
     this.ball.setNight(this.night);
     this.ball.friction = ({ yard: 1.15, school: 0.75, beach: 1.7, mosque: 0.8 }[opts.mapId] || 0.85) * (this.weather === 'rain' ? 0.62 : 1);
     this.ball.onBounce = (s) => {
@@ -697,6 +699,7 @@ export class Match {
       this.updatePulls(dt);
       this.updateSlides();
     }
+    this.prevBall.copy(this.ball.pos);
     this.updateBall(dt, live);
     if (!this.owner && this.ball.speed() > 13 && !this.ball.frozen) this.fx.trail(this.ball.pos, this.night);
     if (live) {
@@ -1313,13 +1316,30 @@ export class Match {
   }
 
   // ======================================================== جون؟
+  // الكورة عدّت خط الجون في الفريم ده؟ لازم تكون جاية من قدام (من جوه الملعب) والكورة كلها عدّت الخط.
+  // null = لسه ما عدّتش، behind = كانت ورا الخط أصلًا (لفّت من ورا الجون)، goal = عدّت بين القايمين وتحت العارضة
+  goalCross(g) {
+    const b = this.ball.pos, p0 = this.prevBall, r = this.ball.r;
+    const frame = g.type === 'frame';
+    const s = Math.sign(g.x);
+    const L = g.type === 'chalk' ? Math.abs(g.x) - r - 0.08 : Math.abs(g.x) + (frame ? r + 0.06 : 0.05);
+    const a0 = p0.x * s, a1 = b.x * s;
+    if (a1 <= L) return null;
+    if (a0 > L) return { behind: true };
+    const t = (L - a0) / Math.max(1e-6, a1 - a0);
+    const z = p0.z + (b.z - p0.z) * t, y = p0.y + (b.y - p0.y) * t;
+    // العارضة الحديد: الكورة لازم تكون كلها تحتها وبين القايمين، مش بتلمسهم بس
+    const zin = g.hw - (frame ? r : 0.02), yin = g.h - (frame ? r * 0.5 : 0);
+    return { goal: Math.abs(z) < zin && y < yin, z, y };
+  }
+
   checkGoal() {
-    const b = this.ball.pos;
     for (const g of this.ctx.goals) {
       if (this.checkArgue(g)) return;
-      const inX = g.type === 'chalk' ? Math.abs(b.x) > Math.abs(g.x) - this.ball.r - 0.08 : Math.abs(b.x) > Math.abs(g.x) + (g.type === 'frame' ? 0.15 : 0.05);
-      if (!inX || Math.sign(b.x) !== Math.sign(g.x)) continue;
-      if (Math.abs(b.z) < g.hw - 0.02 && b.y < g.h) {
+      const c = this.goalCross(g);
+      if (!c || c.behind) continue;
+      const b = this.ball.pos;
+      if (c.goal) {
         const scoringTeam = g.side > 0 ? 0 : 1;
         this.goalScored(scoringTeam, g);
         return;
@@ -1337,18 +1357,17 @@ export class Match {
   // الجون من غير عارضة: لو الكورة عدّت قريب من "فوق" أو لمست الطوبة، العيال بتتخانق والكبير يحكم
   checkArgue(g) {
     if (this.pens || this.opts.demo || g.type === 'frame' || this.time < (this.argueAt || 0)) return false;
-    const b = this.ball.pos;
-    const gx = Math.abs(g.x) + 0.05;
-    if (Math.sign(b.x) !== Math.sign(g.x) || Math.abs(b.x) < gx || Math.abs(b.x) > gx + 0.7) return false;
-    const az = Math.abs(b.z);
-    const high = az < g.hw && b.y >= g.h * 0.82 && b.y < g.h * 1.45;
-    const post = b.y < g.h && az > g.hw - 0.22 && az < g.hw + 0.18;
+    const c = this.goalCross(g);
+    if (!c || c.behind) return false;
+    const az = Math.abs(c.z);
+    const high = az < g.hw && c.y >= g.h * 0.82 && c.y < g.h * 1.45;
+    const post = c.y < g.h && az > g.hw - 0.22 && az < g.hw + 0.18;
     if (!high && !post) return false;
     this.argueAt = this.time + 20;
     if (!chance(0.7)) return false; // ساعات بتعدّي من غير كلام
     const team = g.side > 0 ? 0 : 1;
     // كل ما كانت أقرب للجون، كل ما الكبير يميل إنها جون
-    const k = high ? 1 - (b.y - g.h * 0.82) / (g.h * 0.63) : b.y < g.h && az < g.hw ? 0.75 : 0.3;
+    const k = high ? 1 - (c.y - g.h * 0.82) / (g.h * 0.63) : c.y < g.h && az < g.hw ? 0.75 : 0.3;
     this.startArgue(team, g, high ? 'high' : 'post', clamp(k, 0.15, 0.85));
     return true;
   }
@@ -1738,9 +1757,8 @@ export class Match {
         }
       }
       if (!P.result) {
-        const b = this.ball.pos;
-        const past = (b.x - g.x) * dir > (g.type === 'chalk' ? -this.ball.r - 0.08 : 0.05);
-        if (past) P.result = Math.abs(b.z) < g.hw - 0.02 && b.y < g.h ? 'goal' : 'miss';
+        const c = this.goalCross(g);
+        if (c) P.result = c.goal ? 'goal' : 'miss';
         else if (P.t > 2.6 || (this.ball.speed() < 0.6 && P.t > 0.8)) P.result = 'miss';
       }
       if (P.result && !P.shown) {
