@@ -1319,10 +1319,14 @@ export class Match {
   // الكورة عدّت خط الجون في الفريم ده؟ لازم تكون جاية من قدام (من جوه الملعب) والكورة كلها عدّت الخط.
   // null = لسه ما عدّتش، behind = كانت ورا الخط أصلًا (لفّت من ورا الجون)، goal = عدّت بين القايمين وتحت العارضة
   goalCross(g) {
-    const b = this.ball.pos, p0 = this.prevBall, r = this.ball.r;
+    const r = this.ball.r, p0 = this.prevBall;
+    // لو الكورة خبطت في الحيطة ورجعت في نفس الفريم نستخدم أبعد نقطة وصلتلها
+    const pk = this.ball.peakSet ? this.ball.peak : null;
+    const b = pk && Math.abs(pk.x) > Math.abs(this.ball.pos.x) ? pk : this.ball.pos;
     const frame = g.type === 'frame';
     const s = Math.sign(g.x);
-    const L = g.type === 'chalk' ? Math.abs(g.x) - r - 0.08 : Math.abs(g.x) + (frame ? r + 0.06 : 0.05);
+    // الطباشير على الحيطة: وش الحيطة قدام الخط بنص تخنها (٢٠ سم)، فالكورة بتتحسب لما تلمس الحيطة جوه الجون
+    const L = g.type === 'chalk' ? Math.abs(g.x) - 0.2 - r - 0.04 : Math.abs(g.x) + (frame ? r + 0.06 : 0.05);
     const a0 = p0.x * s, a1 = b.x * s;
     if (a1 <= L) return null;
     if (a0 > L) return { behind: true };
@@ -1699,8 +1703,9 @@ export class Match {
     const human = this.controllers[kt];
     P.humanKick = !!human;
     P.humanKeep = !!this.controllers[gt];
-    P.aiAim = (chance(0.15) ? 0 : (chance(0.5) ? 1 : -1) * randRange(0.45, 0.95));
-    P.aiPower = randRange(0.55, 0.85);
+    P.aiAim = (chance(0.15) ? randRange(-0.15, 0.15) : (chance(0.5) ? 1 : -1) * randRange(0.4, 0.95));
+    P.aiPower = randRange(0.5, 0.92);
+    P.aiLift = chance(0.6) ? randRange(0, 0.3) : randRange(0.3, 0.85);
     P.aimMark.visible = P.humanKick;
     this.focusOverride = new THREE.Vector3((P.spotX + g.x) / 2, 0, 0);
     this.rig.zoomTarget = 0.62;
@@ -1722,8 +1727,8 @@ export class Match {
         P.aim = clamp(P.aim + kc.axis.z * dt * 1.6, -1, 1);
         if (kc.b.shoot.down) { P.charge = Math.min(1, kc.b.shoot.t / 0.9); this.ui.power(P.charge); }
         P.aimMark.position.set(g.x - dir * 0.05, 0.25 + P.charge * g.h * 0.7, P.aim * g.hw * 0.85);
-        if (kc.b.shoot.released || P.t > 8) this.pensKick(Math.max(0.35, P.charge), P.aim);
-      } else if (P.t > 1.4) this.pensKick(P.aiPower, P.aiAim);
+        if (kc.b.shoot.released || P.t > 8) this.pensKick(Math.max(0.35, P.charge), P.aim, P.charge);
+      } else if (P.t > 1.4) this.pensKick(P.aiPower, P.aiAim, P.aiLift);
       return;
     }
     if (P.phase === 'kick') {
@@ -1734,22 +1739,23 @@ export class Match {
         const gc = this.controllers[gk.team];
         if (P.humanKeep) side = Math.abs(gc.axis.z) > 0.3 ? Math.sign(gc.axis.z) : 0;
         else {
-          const read = chance(this.aiSkill(gk) * 0.4);
-          side = read ? Math.sign(this.ball.vel.z) : (chance(0.2) ? 0 : (chance(0.5) ? 1 : -1));
+          // الحارس بيخمّن: ساعات بيقرا اللعيب، وساعات بيفضل واقف في النص
+          const read = chance(0.1 + this.aiSkill(gk) * 0.1);
+          const ballSide = Math.abs(P.tz) < 0.35 ? 0 : Math.sign(P.tz);
+          side = read ? ballSide : (chance(0.12) ? 0 : (chance(0.5) ? 1 : -1));
         }
+        P.guessRight = side === (Math.abs(P.tz) < 0.35 ? 0 : Math.sign(P.tz));
+        P.willSave = !P.willMiss && P.guessRight && chance(P.saveChance);
         // يمين الحارس = (-cos f, sin f) وهو باصص ناحية الكورة
         if (side !== 0) {
           const rightZ = Math.sin(gk.facing);
           gk.dive(Math.sign(side * rightZ) || 1, 5.5);
         }
       }
-      // صدّ؟
-      if (!P.result && P.dove) {
+      // صدّ؟ (اتحدد ساعة الشوطة: الحارس خمّن صح + مكان الشوطة وقوتها)
+      if (!P.result && P.dove && P.willSave) {
         const b = this.ball.pos;
-        gk.char.J.lHand.getWorldPosition(tmp);
-        gk.char.J.rHand.getWorldPosition(tmp2);
-        const near = Math.min(tmp.distanceTo(b), tmp2.distanceTo(b), dist2(gk.pos.x, gk.pos.z, b.x, b.z) + Math.abs(b.y - 0.9));
-        if (near < 0.42 && this.ball.speed() > 2) {
+        if (Math.abs(b.x - gk.pos.x) < 0.7) {
           P.result = 'save';
           this.ball.vel.x *= -0.35; this.ball.vel.z = this.ball.vel.z * 0.4 + randRange(-3, 3); this.ball.vel.y = Math.abs(this.ball.vel.y) * 0.4 + 2;
           audio.play('save');
@@ -1786,12 +1792,42 @@ export class Match {
     }
   }
 
-  pensKick(power, aim) {
-    const P = this.pens;
+  // ضربة الجزاء: النتيجة واقعية (حوالي ٧٥٪ جون، ١٧٪ صدّ، ٨٪ برة) وبتعتمد على المكان والقوة والتخمين
+  pensKick(power, aim, lift = 0.3) {
+    const P = this.pens, g = P.goal, k = P.kicker, dir = Math.sign(g.x);
     P.aimMark.visible = false;
     this.ui.power(0);
-    const ok = P.kicker.shoot(power, aim, power * 0.4);
-    if (!ok) { this.giveBall(P.kicker); return; }
+    aim = clamp(aim, -1, 1);
+    lift = clamp(lift, 0, 1);
+    const corner = Math.max(0, (Math.abs(aim) - 0.7) / 0.3);
+    const high = lift > 0.7;
+    // برة: الركنة الضيقة، الشوطة الجامدة قوي، والأعصاب في الموت المفاجئ
+    const round = Math.max(P.kicks[0].length, P.kicks[1].length);
+    const nerves = !P.humanKick ? Math.min(0.08, Math.max(0, round - 4) * 0.02) : 0;
+    const missChance = 0.035 + corner * 0.09 + Math.max(0, power - 0.88) * 1.1 + (high ? 0.05 : 0) + nerves;
+    P.willMiss = chance(missChance);
+    // الصد لو الحارس خمّن صح: النص والضعيفة سهلين، الركنة والعالية صعبين
+    P.saveChance = clamp(0.6 - corner * 0.42 - Math.abs(aim) * 0.12 - (high ? 0.18 : 0) + (power < 0.5 ? 0.18 : 0) - Math.max(0, power - 0.8) * 0.5, 0.12, 0.85);
+    let tz = aim * g.hw * 0.82, ty = 0.18 + lift * g.h * 0.72;
+    if (P.willMiss) {
+      if (high || power > 0.88 || chance(0.4)) ty = g.h + randRange(0.25, 0.9);
+      else tz = (Math.sign(aim) || (chance(0.5) ? 1 : -1)) * (g.hw + randRange(0.25, 0.8));
+    }
+    P.tz = tz;
+    const tx = g.x + dir * 0.8;
+    k.faceTo(tmp.set(g.x, 0, tz));
+    k.setState('kick', 0.5);
+    k.anim.play('kick', { speed: 1.15 });
+    k.pending = {
+      t: 0.17, fn: () => {
+        if (!k.hasBall) return;
+        const b = this.ball.pos;
+        const S = 13 + power * 11;
+        const D = Math.hypot(tx - b.x, tz - b.z);
+        const T = D / S;
+        this.kickBall(k, (tx - b.x) / T, (ty - b.y + 4.905 * T * T) / T, (tz - b.z) / T, { kind: 'shot', power });
+      },
+    };
     P.phase = 'kick';
     P.t = 0;
   }

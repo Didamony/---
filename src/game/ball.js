@@ -60,9 +60,12 @@ export class Ball {
     this.onBounce = null;
     this.onHit = null;
     this.spinAxis = new THREE.Vector3(1, 0, 0);
+    this.peak = new THREE.Vector3();
+    this.peakSet = false;
   }
 
   place(x, z, y = this.r) {
+    this.peakSet = false;
     this.pos.set(x, y, z);
     this.vel.set(0, 0, 0);
   }
@@ -80,6 +83,8 @@ export class Ball {
   update(dt, colliders, owned) {
     if (this.frozen) { this.syncMesh(dt, 0); return; }
     if (owned) { this.syncMesh(dt, Math.hypot(this.vel.x, this.vel.z)); return; }
+    // أبعد نقطة وصلتلها الكورة جوه الفريم (لو خبطت في حيطة ورجعت في نفس الفريم)
+    this.peakSet = false;
     const sp = this.vel.length();
     const steps = Math.min(8, Math.max(1, Math.ceil((sp * dt) / 0.08)));
     const h = dt / steps;
@@ -100,6 +105,7 @@ export class Ball {
     const drag = air ? 0.12 : 0.0;
     v.multiplyScalar(1 - drag * dt);
     p.addScaledVector(v, dt);
+    if (!this.peakSet || Math.abs(p.x) > Math.abs(this.peak.x)) { this.peak.copy(p); this.peakSet = true; }
     if (p.y < r) {
       p.y = r;
       if (v.y < -0.6) {
